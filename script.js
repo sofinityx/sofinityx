@@ -64,17 +64,17 @@ try {
   applyColorTheme('default');
 }
 
+// Reading progress goes to the progress bar alone. Writing it on the page root would
+// make the browser restyle every element on each scroll.
+const progressBar = document.querySelector('.scroll-progress');
+let lastProgress = '';
+
 function setMotionVars() {
-  const scrollShift = window.scrollY || 0;
   const scrollMax = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
-  const scrollProgress = Math.max(0, Math.min(1, scrollShift / scrollMax));
-
-  root.style.setProperty('--scroll-shift', isMobile ? '0px' : `${scrollShift}px`);
-  root.style.setProperty('--scroll-progress', scrollProgress.toFixed(4));
-
-  if (!isMobile) {
-    root.style.setProperty('--mouse-x', `${mouseX}px`);
-    root.style.setProperty('--mouse-y', `${mouseY}px`);
+  const value = Math.max(0, Math.min(1, (window.scrollY || 0) / scrollMax)).toFixed(4);
+  if (progressBar && value !== lastProgress) {
+    lastProgress = value;
+    progressBar.style.setProperty('--scroll-progress', value);
   }
 }
 
@@ -90,7 +90,6 @@ function handlePointerMove(event) {
   if (document.body.classList.contains('psychedelic-mode')) {
     document.body.classList.add('cursor-active');
   }
-  setMotionVars();
 }
 
 document.addEventListener('mousemove', handlePointerMove);
@@ -741,3 +740,99 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   });
 });
+
+/* Menu: on tablets and phones, every header link (plus the call to action) in one sheet. */
+(() => {
+  const header = document.querySelector('.site-header');
+  const nav = header && header.querySelector('.site-nav');
+  if (!nav || nav.querySelector('.menu-toggle')) return;
+  const html = document.documentElement;
+  const links = [...nav.querySelectorAll(':scope > a')].filter((a) => !a.classList.contains('nav-cta'));
+  const cta = nav.querySelector('.nav-cta');
+  const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text) n.textContent = text; return n; };
+
+  const btn = el('button', 'menu-toggle');
+  btn.type = 'button';
+  btn.setAttribute('aria-expanded', 'false');
+  btn.setAttribute('aria-controls', 'site-menu');
+  btn.setAttribute('aria-label', 'Open menu');
+  btn.append(el('span', 'menu-toggle-label', 'Menu'));
+  const icon = el('span', 'menu-toggle-icon');
+  icon.setAttribute('aria-hidden', 'true');
+  icon.append(el('i'), el('i'));
+  btn.append(icon);
+  nav.append(btn);
+
+  const sheet = el('div', 'site-menu');
+  sheet.id = 'site-menu';
+  sheet.setAttribute('role', 'dialog');
+  sheet.setAttribute('aria-modal', 'true');
+  sheet.setAttribute('aria-label', 'Site menu');
+  sheet.inert = true;
+  const list = el('nav', 'site-menu-links');
+  list.setAttribute('aria-label', 'Pages');
+  links.forEach((a, i) => {
+    const item = el('a');
+    item.href = a.getAttribute('href');
+    if (a.getAttribute('aria-current')) item.setAttribute('aria-current', a.getAttribute('aria-current'));
+    item.style.setProperty('--i', i);
+    item.append(el('b', '', String(i + 1).padStart(2, '0')), document.createTextNode(a.textContent.trim()));
+    list.append(item);
+  });
+  const foot = el('div', 'site-menu-foot');
+  if (cta) {
+    const go = el('a', 'site-menu-cta', 'Let’s talk about your project');
+    go.href = cta.getAttribute('href');
+    const key = el('span', '', '↗');
+    key.setAttribute('aria-hidden', 'true');
+    go.append(key);
+    foot.append(go);
+  }
+  const meta = el('p', 'site-menu-meta');
+  const mail = el('a', '', 'SofinityX@gmail.com');
+  mail.href = 'mailto:SofinityX@gmail.com';
+  const call = el('a', '', 'Book a 15-minute call ↗');
+  call.href = 'https://cal.com/sofinityx/15min-copy';
+  call.target = '_blank';
+  call.rel = 'noopener';
+  meta.append(mail, call);
+  const brush = header.querySelector('.theme-brush');
+  if (brush) {
+    const vibe = el('button', '', 'Change the colour');
+    vibe.type = 'button';
+    vibe.addEventListener('click', () => brush.click());
+    meta.append(vibe);
+  }
+  foot.append(meta);
+  sheet.append(list, foot);
+  document.body.append(sheet);
+
+  let open = false;
+  const set = (on, { focus = true } = {}) => {
+    open = on;
+    sheet.classList.toggle('is-open', on);
+    sheet.inert = !on;
+    html.classList.toggle('menu-open', on);
+    header.classList.remove('is-hidden');
+    btn.setAttribute('aria-expanded', String(on));
+    btn.setAttribute('aria-label', on ? 'Close menu' : 'Open menu');
+    btn.querySelector('.menu-toggle-label').textContent = on ? 'Close' : 'Menu';
+    if (on && focus) list.querySelector('a')?.focus({ preventScroll: true });
+    if (!on && focus) btn.focus({ preventScroll: true });
+    try { window.posthog?.capture?.(on ? 'menu_opened' : 'menu_closed'); } catch { /* optional */ }
+  };
+  btn.addEventListener('click', () => set(!open));
+  // following a link closes the sheet first, so in-page anchors can scroll
+  sheet.addEventListener('click', (e) => { if (e.target.closest('a')) set(false, { focus: false }); });
+  document.addEventListener('keydown', (e) => {
+    if (!open) return;
+    if (e.key === 'Escape') { e.preventDefault(); set(false); return; }
+    if (e.key !== 'Tab') return;
+    // keep keyboard focus inside the header button and the sheet while open
+    const stops = [btn, ...sheet.querySelectorAll('a, button')];
+    const i = stops.indexOf(document.activeElement);
+    if (e.shiftKey && i <= 0) { e.preventDefault(); stops[stops.length - 1].focus(); }
+    else if (!e.shiftKey && i === stops.length - 1) { e.preventDefault(); stops[0].focus(); }
+  });
+  matchMedia('(min-width: 1001px)').addEventListener('change', (e) => { if (e.matches && open) set(false, { focus: false }); });
+})();

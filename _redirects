@@ -1,0 +1,3 @@
+# The old design used to live under /original/. Send old links to the same page today.
+/original     /        301
+/original/*   /:splat  301

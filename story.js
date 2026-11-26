@@ -17,6 +17,13 @@
     i3: (t) => t * t * t,
     oB: (t) => { const c = 1.6; return 1 + (c + 1) * Math.pow(t - 1, 3) + c * Math.pow(t - 1, 2); },
   };
+  // Write a style only when its value changes, so elements that are standing still cost nothing.
+  const put = (el, k, v) => {
+    const c = el.__v || (el.__v = {});
+    if (c[k] === v) return;
+    c[k] = v;
+    if (k.charCodeAt(0) === 45) el.style.setProperty(k, v); else el.style[k] = v;
+  };
   const track = (name, props) => { try { window.posthog?.capture?.(name, props); } catch { /* analytics is optional */ } };
 
   /* ---------- pointer ---------- */
@@ -85,15 +92,39 @@
     dot.style.transform = `translate(${pointer.x}px,${pointer.y}px)`;
   }
 
-  /* ---------- magnetic buttons ---------- */
-  if (motion && finePointer) {
-    $$('[data-magnetic]').forEach((el) => {
-      el.addEventListener('pointermove', (e) => {
-        const r = el.getBoundingClientRect();
-        el.style.transform = `translate(${(e.clientX - r.left - r.width / 2) * 0.18}px,${(e.clientY - r.top - r.height / 2) * 0.3}px)`;
-      });
-      el.addEventListener('pointerleave', () => { el.style.transform = ''; });
+  /* ---------- magnetic buttons: a soft, springy follow, like jelly ----------
+     The button leans gently toward the pointer on a spring, squashes a touch in the
+     direction it moves, and its label drifts a little further, like a soft centre. */
+  const magnets = motion && finePointer ? $$('[data-magnetic]').map((el) => ({
+    el, inner: $$('.btn-label, .btn-key', el), tx: 0, ty: 0, x: 0, y: 0, vx: 0, vy: 0, awake: false,
+  })) : [];
+  magnets.forEach((m) => {
+    m.el.addEventListener('pointermove', (e) => {
+      const r = m.el.getBoundingClientRect();
+      m.tx = (e.clientX - r.left - r.width / 2) * 0.07;
+      m.ty = (e.clientY - r.top - r.height / 2) * 0.14;
+      m.awake = true;
     });
+    m.el.addEventListener('pointerleave', () => { m.tx = 0; m.ty = 0; });
+  });
+  function renderMagnets(dt) {
+    const h = Math.min(dt, 34) / 1000 / 2;
+    for (const m of magnets) {
+      if (!m.awake) continue;
+      for (let k = 0; k < 2; k++) { // two small steps keep the spring steady at any frame rate
+        m.vx += ((m.tx - m.x) * 150 - m.vx * 11) * h; m.vy += ((m.ty - m.y) * 150 - m.vy * 11) * h;
+        m.x += m.vx * h; m.y += m.vy * h;
+      }
+      const speed = Math.hypot(m.vx, m.vy);
+      if (!m.tx && !m.ty && speed < 0.5 && Math.abs(m.x) < 0.05 && Math.abs(m.y) < 0.05) {
+        m.awake = false; m.x = m.y = m.vx = m.vy = 0;
+        m.el.style.transform = ''; m.inner.forEach((n) => { n.style.translate = ''; });
+        continue;
+      }
+      const sq = Math.min(speed * 0.0009, 0.045), a = Math.atan2(m.vy, m.vx);
+      m.el.style.transform = `translate(${m.x.toFixed(2)}px,${m.y.toFixed(2)}px) rotate(${a.toFixed(3)}rad) scale(${(1 + sq).toFixed(4)},${(1 - sq * 0.7).toFixed(4)}) rotate(${(-a).toFixed(3)}rad)`;
+      m.inner.forEach((n) => { n.style.translate = `${(m.x * 0.3).toFixed(2)}px ${(m.y * 0.3).toFixed(2)}px`; });
+    }
   }
 
   /* =========================================================
@@ -163,14 +194,20 @@
     impact.style.setProperty('--iy', `${(L.asmC[1] / H) * 100}%`);
   }
 
-  // "See how it comes together" glides into the first chapter of the pinned story.
+  // where the first sentence sits complete (used by "See how it comes together")
+  const storyTop = () => opening.getBoundingClientRect().top + scrollY + 0.2 * (opening.offsetHeight - innerHeight);
+
+  // "See how it comes together" glides to the first sentence of the story.
   $$('a[href="#story"]').forEach((a) => a.addEventListener('click', (e) => {
     if (!motion) return;
     e.preventDefault();
-    const top = opening.getBoundingClientRect().top + scrollY;
-    scrollTo({ top: top + (opening.offsetHeight - innerHeight) * 0.2, behavior: 'smooth' });
+    scrollTo({ top: storyTop(), behavior: 'smooth' });
     track('hero_story_link');
   }));
+
+  // "Skip intro" jumps to the first chapter for anyone who wants the short version.
+  const skip = $('.op-skip');
+  if (skip) skip.addEventListener('click', () => track('hero_skip_intro'));
 
   // Drag & throw the pieces while the hero is on screen.
   facetEls.forEach((f, i) => {
@@ -218,7 +255,7 @@
   function facetPose(i, p, t) {
     const S = L.S, c = CENT[i];
     const ax = ((c[0] - 65) / 130) * S, ay = ((c[1] - 65) / 130) * S;
-    const s0 = phys[i], live = 1 - E.io3(seg(p, 0.03, 0.12));
+    const s0 = phys[i], live = 1 - E.io3(seg(p, 0.03, 0.1));
     const fl = [Math.sin(t / 1600 + i * 2.1) * 10, Math.cos(t / 1900 + i) * 12, Math.sin(t / 2300 + i) * 4];
     let pose = {
       x: L.heroC[0] + SCATTER_HERO[i][0] * S + (fl[0] + s0.x) * live,
@@ -227,57 +264,61 @@
       s: SCATTER_HERO[i][3] * (1 + 0.08 * s0.lift * live),
     };
     const role = { x: L.icons[i][0], y: L.icons[i][1], r: 0, s: L.iconS };
-    const wob = seg(p, 0.3, 0.55);
+    const wob = seg(p, 0.32, 0.6);
     role.r = Math.sin(t / 500 + i) * 6 * wob;
     const pivot = { x: L.asmC[0] + SCATTER_PIVOT[i][0] * S, y: L.asmC[1] + SCATTER_PIVOT[i][1] * S, r: SCATTER_PIVOT[i][2], s: SCATTER_PIVOT[i][3] };
     const asm = { x: L.asmC[0] + ax * L.sA, y: L.asmC[1] + ay * L.sA, r: 0, s: L.sA };
     const rev = { x: L.revC[0] + ax * L.sR, y: L.revC[1] + ay * L.sR, r: 0, s: L.sR };
     const mix = (a, b, k) => ({ x: lerp(a.x, b.x, k), y: lerp(a.y, b.y, k), r: lerp(a.r, b.r, k), s: lerp(a.s, b.s, k) });
-    pose = mix(pose, role, E.io3(seg(p, 0.09 + i * 0.012, 0.21 + i * 0.012)));
-    pose = mix(pose, pivot, E.io3(seg(p, 0.56, 0.64)));
-    pose = mix(pose, asm, E.io3(seg(p, 0.645, 0.735)));
-    pose = mix(pose, rev, E.io3(seg(p, 0.8, 0.88)));
+    pose = mix(pose, role, E.io3(seg(p, 0.06 + i * 0.012, 0.16 + i * 0.012)));
+    pose = mix(pose, pivot, E.io3(seg(p, 0.62, 0.69)));
+    pose = mix(pose, asm, E.io3(seg(p, 0.69, 0.76)));
+    pose = mix(pose, rev, E.io3(seg(p, 0.86, 0.94)));
     return pose;
   }
 
   const fadeWin = (p, a, b, c, d) => seg(p, a, b) * (1 - seg(p, c, d));
-  const ST_WIN = [[0.12, 0.17, 0.3, 0.335], [0.335, 0.38, 0.425, 0.455], [0.455, 0.5, 0.55, 0.58], [0.585, 0.625, 0.765, 0.8]];
-  const BUBBLE_AT = [0.3, 0.36, 0.42, 0.48];
+  // Each sentence fades in, holds for a long stretch, then fades out quickly before
+  // the next one arrives, so two sentences never overlap and none flashes past.
+  // [fade in from, fully in at, start fading at, gone at]
+  const ST_WIN = [[0.1, 0.14, 0.285, 0.31], [0.31, 0.34, 0.445, 0.47], [0.47, 0.5, 0.615, 0.64], [0.64, 0.67, 0.855, 0.88]];
+  const BUBBLE_AT = [0.33, 0.385, 0.44, 0.5];
   let roleState = -1;
 
   function renderOpening(p, t) {
     if (!L) layoutOpening();
-    const live = p < 0.035;
+    const live = p < 0.03;
     facetsWrap.classList.toggle('is-live', live);
     stepPhysics(t, live);
 
-    const hx = E.io3(seg(p, 0.035, 0.12));
-    hero.style.opacity = (1 - hx).toFixed(3);
-    hero.style.transform = `${L.narrow ? '' : 'translateY(-46%) '}translateY(${(-hx * 70).toFixed(1)}px)`;
-    hero.style.visibility = hx >= 1 ? 'hidden' : '';
-    cue.style.opacity = (1 - seg(p, 0.005, 0.04)).toFixed(3);
-    playHint.style.opacity = (1 - seg(p, 0.01, 0.05)).toFixed(3);
+    const hx = E.io3(seg(p, 0.03, 0.1));
+    put(hero, 'opacity', (1 - hx).toFixed(3));
+    put(hero, 'transform', `${L.narrow ? '' : 'translateY(-46%) '}translateY(${(-hx * 70).toFixed(1)}px)`);
+    put(hero, 'visibility', hx >= 1 ? 'hidden' : '');
+    put(cue, 'opacity', (1 - seg(p, 0.005, 0.04)).toFixed(3));
+    put(playHint, 'opacity', (1 - seg(p, 0.01, 0.05)).toFixed(3));
+    opPin.classList.toggle('show-skip', p > 0.04 && p < 0.9);
 
+    const tagsOn = p > 0.74 && p < 0.86;
     facetEls.forEach((f, i) => {
       const q = facetPose(i, p, t);
       const S = L.S;
-      f.style.transform = `translate(${(q.x - (CENT[i][0] / 130) * S).toFixed(1)}px,${(q.y - (CENT[i][1] / 130) * S).toFixed(1)}px) rotate(${q.r.toFixed(2)}deg) scale(${q.s.toFixed(4)})`;
-      f.style.setProperty('--fs', q.s.toFixed(3));
+      put(f, 'transform', `translate(${(q.x - (CENT[i][0] / 130) * S).toFixed(1)}px,${(q.y - (CENT[i][1] / 130) * S).toFixed(1)}px) rotate(${q.r.toFixed(2)}deg) scale(${q.s.toFixed(4)})`);
+      put(f, '--fs', q.s.toFixed(3));
+      f.classList.toggle('is-hot', tagsOn || (live && (phys[i].hot || !!phys[i].drag)));
     });
-    const tagsOn = p > 0.705 && p < 0.79;
-    facetEls.forEach((f) => f.classList.toggle('is-hot', tagsOn || (live && f.matches(':hover'))));
 
     // role cards: enter, get messy, fall away
-    const exit = E.io3(seg(p, 0.555, 0.62));
-    const wob = seg(p, 0.3, 0.55);
+    const exit = E.io3(seg(p, 0.62, 0.68));
+    const wob = seg(p, 0.32, 0.6);
     roleEls.forEach((r, i) => {
-      const enter = E.o3(seg(p, 0.12 + i * 0.02, 0.22 + i * 0.02));
+      const enter = E.o3(seg(p, 0.1 + i * 0.02, 0.18 + i * 0.02));
       const c = L.cards[i];
       const jx = Math.sin(t / 700 + i * 3) * 8 * wob, rot = (i - 1) * 4 * wob + Math.sin(t / 900 + i) * 1.5 * wob;
-      r.style.opacity = (enter * (1 - exit)).toFixed(3);
-      r.style.transform = `translate(${(c.x + jx).toFixed(1)}px,${(c.y + (1 - enter) * 70 + exit * 60).toFixed(1)}px) rotate(${rot.toFixed(2)}deg) scale(${(1 - exit * 0.08).toFixed(3)})`;
+      put(r, 'opacity', (enter * (1 - exit)).toFixed(3));
+      put(r, 'transform', `translate(${(c.x + jx).toFixed(1)}px,${(c.y + (1 - enter) * 70 + exit * 60).toFixed(1)}px) rotate(${rot.toFixed(2)}deg) scale(${(1 - exit * 0.08).toFixed(3)})`);
     });
-    const state = p < 0.31 ? 0 : p < 0.43 ? 1 : 2;
+    const state = p < 0.31 ? 0 : p < 0.47 ? 1 : 2;
     if (state !== roleState) {
       roleState = state;
       roleEls.forEach((r) => {
@@ -287,40 +328,40 @@
     }
     bubbleEls.forEach((b, i) => {
       // phones show one message at a time in a shared slot; desktop lets them pile up
-      const outAt = L.narrow && i < BUBBLE_AT.length - 1 ? BUBBLE_AT[i + 1] - 0.015 : 0.55;
-      const a = E.oB(seg(p, BUBBLE_AT[i], BUBBLE_AT[i] + 0.035)) * (1 - E.io3(seg(p, outAt, outAt + 0.03)));
+      const outAt = L.narrow && i < BUBBLE_AT.length - 1 ? BUBBLE_AT[i + 1] - 0.015 : 0.6;
+      const a = E.oB(seg(p, BUBBLE_AT[i], BUBBLE_AT[i] + 0.03)) * (1 - E.io3(seg(p, outAt, outAt + 0.025)));
       const [bx, by] = L.bub[i];
-      b.style.opacity = clamp(a).toFixed(3);
-      b.style.transform = `translate(${bx}px,${(by + (1 - a) * 18).toFixed(1)}px) scale(${(0.7 + 0.3 * clamp(a)).toFixed(3)})`;
+      put(b, 'opacity', clamp(a).toFixed(3));
+      put(b, 'transform', `translate(${bx}px,${(by + (1 - a) * 16).toFixed(1)}px) scale(${(0.75 + 0.25 * clamp(a)).toFixed(3)})`);
     });
-    const lo = fadeWin(p, 0.26, 0.31, 0.55, 0.59);
-    lines.forEach((l) => { l.style.opacity = lo.toFixed(3); });
+    const lo = fadeWin(p, 0.28, 0.32, 0.6, 0.64);
+    lines.forEach((l) => put(l, 'opacity', lo.toFixed(3)));
     packets.forEach((pk, i) => {
-      const run = p > 0.3 && p < 0.56;
-      pk.style.opacity = run ? lo.toFixed(3) : '0';
+      const run = p > 0.32 && p < 0.62;
+      put(pk, 'opacity', run ? lo.toFixed(3) : '0');
       if (run) {
-        const len = L.lineLen[i], f = ((p - 0.3) / 0.06 + i * 0.5) % 1;
+        const len = L.lineLen[i], f = ((p - 0.32) / 0.06 + i * 0.5) % 1;
         const pt = lines[i].getPointAtLength(f * len);
         pk.setAttribute('cx', pt.x); pk.setAttribute('cy', pt.y);
       }
     });
-    const ta = fadeWin(p, 0.38, 0.43, 0.55, 0.59);
-    tally.style.opacity = ta.toFixed(3);
-    tally.style.transform = `translate(-50%,${((1 - ta) * 14).toFixed(1)}px)`;
+    const ta = fadeWin(p, 0.45, 0.49, 0.6, 0.63);
+    put(tally, 'opacity', ta.toFixed(3));
+    put(tally, 'transform', `translate(-50%,${((1 - ta) * 14).toFixed(1)}px)`);
 
     stEls.forEach((s, i) => {
       const [a, b, c, d] = ST_WIN[i];
       const inn = E.o3(seg(p, a, b)), out = E.io3(seg(p, c, d));
-      s.style.opacity = (inn * (1 - out)).toFixed(3);
-      s.style.transform = `translate(-50%,${((1 - inn) * 40 - out * 40).toFixed(1)}px)`;
+      put(s, 'opacity', (inn * (1 - out)).toFixed(3));
+      put(s, 'transform', `translate(-50%,${((1 - inn) * 30 - out * 30).toFixed(1)}px)`);
     });
 
-    if (p > 0.735 && impactArmed) { impactArmed = false; impact.classList.remove('is-on'); void impact.offsetWidth; impact.classList.add('is-on'); }
-    if (p < 0.7) impactArmed = true;
+    if (p > 0.76 && impactArmed) { impactArmed = false; impact.classList.remove('is-on'); void impact.offsetWidth; impact.classList.add('is-on'); }
+    if (p < 0.72) impactArmed = true;
 
-    const rv = E.o3(seg(p, 0.82, 0.9));
-    reveal.style.opacity = rv.toFixed(3);
-    reveal.style.transform = `translate(-50%,${((1 - rv) * 40).toFixed(1)}px)`;
+    const rv = E.o3(seg(p, 0.88, 0.915));
+    put(reveal, 'opacity', rv.toFixed(3));
+    put(reveal, 'transform', `translate(-50%,${((1 - rv) * 30).toFixed(1)}px)`);
     if (!facetsWrap.classList.contains('is-ready')) requestAnimationFrame(() => facetsWrap.classList.add('is-ready'));
   }
 
@@ -555,7 +596,8 @@
     workPinned = motion && getComputedStyle(workPin).position === 'sticky';
     if (!workPinned) { work.style.height = ''; workTrack.style.transform = ''; return; }
     workShift = Math.max(0, workTrack.scrollWidth - workPin.clientWidth);
-    work.style.height = `${workShift + innerHeight * 1.15}px`;
+    // the cards travel a little faster than the page, so the gallery takes less scrolling
+    work.style.height = `${workShift * 0.72 + innerHeight * 1.1}px`;
   }
   function renderWork(p) {
     if (!workPinned) return;
@@ -686,21 +728,36 @@
     const st = (s.stage || s.el).getBoundingClientRect();
     return clamp((vh * 0.92 - st.top) / (vh * 0.62));
   }
+  // Smoothing: each chapter's animation follows the scroll position through a short ease
+  // (about a tenth of a second), so trackpad flicks and wheel steps glide instead of jump.
+  // It is still driven only by the visitor's scrolling: stop, and it stops with you.
+  const EASE_MS = 110;
+  const amb1 = $('.amb-1');
+  let lastT = 0;
   // Each frame reads all layout first, then writes, so the browser lays out at most once.
   function frame(t) {
     const vh = innerHeight;
+    const dt = lastT ? Math.min(t - lastT, 100) : 16;
+    lastT = t;
+    const k = motion ? 1 - Math.exp(-dt / EASE_MS) : 1;
     for (const s of scenes) {
-      s.p = s.enabled ? progressOf(s, vh) : null;
-      if (s.p !== null && s.measure) s.measure();
+      const target = s.enabled ? progressOf(s, vh) : null;
+      if (target === null) { s.p = null; s.sp = null; continue; }
+      s.sp = s.sp == null ? target : s.sp + (target - s.sp) * k;
+      if (Math.abs(target - s.sp) < 0.0004) s.sp = target;
+      s.p = s.sp;
+      if (s.measure) s.measure();
     }
     updateHeader();
     sweepRise();
     for (const s of scenes) if (s.p !== null) s.render(s.p, t);
     renderCursor();
     renderPreview();
-    if (motion && pointer.seen) {
-      doc.style.setProperty('--ax', `${((pointer.x / innerWidth - 0.5) * 60).toFixed(1)}px`);
-      doc.style.setProperty('--ay', `${((pointer.y / innerHeight - 0.5) * 40).toFixed(1)}px`);
+    renderMagnets(dt);
+    // only the drifting glow reads these, so they live on it rather than the whole page
+    if (motion && pointer.seen && amb1) {
+      put(amb1, '--ax', `${((pointer.x / innerWidth - 0.5) * 60).toFixed(0)}px`);
+      put(amb1, '--ay', `${((pointer.y / innerHeight - 0.5) * 40).toFixed(0)}px`);
     }
     requestAnimationFrame(frame);
   }

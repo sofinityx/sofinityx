@@ -258,6 +258,8 @@
     }
 
     /* the loop */
+    const ambEl = document.querySelector('.sp-ambient');
+    let lastAx = '', lastAy = '';
     const frame = () => {
       const vh = innerHeight;
       updateHeader();
@@ -269,9 +271,11 @@
         ring.style.transform = `translate(${cur.x}px,${cur.y}px)`;
         dot.style.transform = `translate(${pointer.x}px,${pointer.y}px)`;
       }
-      if (motion && pointer.seen) {
-        doc.style.setProperty('--ax', `${((pointer.x / innerWidth - 0.5) * 60).toFixed(1)}px`);
-        doc.style.setProperty('--ay', `${((pointer.y / innerHeight - 0.5) * 40).toFixed(1)}px`);
+      if (motion && pointer.seen && ambEl) {
+        // only the drifting glow reads these, so set them there, not on the whole page
+        const ax = `${((pointer.x / innerWidth - 0.5) * 60).toFixed(1)}px`, ay = `${((pointer.y / innerHeight - 0.5) * 40).toFixed(1)}px`;
+        if (ax !== lastAx) { lastAx = ax; ambEl.style.setProperty('--ax', ax); }
+        if (ay !== lastAy) { lastAy = ay; ambEl.style.setProperty('--ay', ay); }
       }
       requestAnimationFrame(frame);
     };
